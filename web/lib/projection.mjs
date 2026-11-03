@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { PI_AGENT_DIR, PI_CWD } from './config.mjs'
-import { isoMs, textOf } from './content.mjs'
+import { isoMs, lastActivityMs, textOf } from './content.mjs'
 import { canonicalId, freshEntryId, messagesOf } from './ids.mjs'
 import { live, liveTauIdFor, reapedFile } from './registry.mjs'
 import { SESSIONS_DIR, TRASH_DIR } from './tau.mjs'
@@ -25,9 +25,11 @@ function ocSession(s, publicId, withFile = true) {
   // (opening a tab resumes one) and whenever that child emits any event, so an idle
   // tab pins its row at browse time forever — measured live: two attached-but-idle
   // children reported 13:05:03 while their JSONLs last changed at 12:24 and 05:17.
-  // A session row means "when did this transcript last change", so the file's own
-  // clock wins; tau's clock is only the fallback for a child with no known file (never
-  // prompted yet), and a busy session's file lags by at most one message.
+  // A session row means "when did this conversation last change", so the TRANSCRIPT's
+  // own clock wins (`sessionMeta().updated` = the newest user/assistant message stamp,
+  // floored by the header time — never the file mtime, which a rename or a browse-time
+  // title append also moves); tau's clock is only the fallback for a child with no
+  // known file (never prompted yet), and a busy session's file lags by at most one message.
   let meta = null
   if (withFile) {
     // No `fileForId(id)` fallback here: it walks (and re-primes) the 1500 ms
@@ -195,7 +197,13 @@ function readSessionMeta(file, st) {
     cwd: liveCwd(header.cwd) || PI_CWD,
     title: info?.name || deriveTitle(entries) || header.id.slice(0, 12),
     created: Date.parse(header.timestamp) || st.mtimeMs,
-    updated: st.mtimeMs,
+    // THE ORDERING KEY. Not `st.mtimeMs`: pi appends a `session_info` entry the
+    // first time an unnamed session is opened cold (the auto-tiler), so an
+    // mtime-ordered sidebar jumped a row to the top for merely LOOKING at it, and
+    // a revert's navigation marker did the same. `lastActivityMs` is pi's own rule
+    // (core/session-manager.ts `buildSessionInfo`): the newest user/assistant
+    // message stamp, floored by the header time so a fresh fork still sorts first.
+    updated: lastActivityMs(entries, header, st.mtimeMs),
     message_count: msgs.length,
     cost: 0,
     model: modelChange?.modelId ?? '',

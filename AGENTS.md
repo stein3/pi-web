@@ -121,6 +121,20 @@ moved verbatim; the entry keeps boot + the `liveManager.addClient` wiring. The
   in place, so a swap costs only a child close+resume; nothing in the bridge blocks
   it. `test/fork-check.mjs` holds the invariants, including that the parent
   transcript does not move when the fork runs a turn.
+- **The session-list ordering key is the TRANSCRIPT clock, never file mtime.** A
+  row's `updated` is `lastActivityMs(entries, header, mtime)` = the newest
+  user/assistant MESSAGE stamp, floored by the header timestamp (`content.mjs`,
+  mirroring pi's own `buildSessionInfo`/`getMessageActivityTime`). mtime is a
+  write clock, and pi writes for non-activity too: the auto-tiler appends a
+  `session_info` entry the first time an unnamed session is opened cold, a revert
+  appends a navigation marker, a model switch appends `model_change` — each of
+  those jumped the row to the top of the sidebar and it stayed there
+  (`clicking a row bumps it to the top` was the same bug seen from the live path,
+  where tau's attach time won). The header floor is what keeps a fresh fork at the
+  top despite its copied old stamps. `ocSession()` reads the same value, so the
+  webui's `mergeRows` overlay and the polled list cannot disagree. Hold:
+  `test/order-check.mjs` (fixtures set mtime *against* the message clock) +
+  `test/unit/content.test.mjs`.
 - **Compaction is busy, not broken.** pi refuses a prompt outright while it is
   summarising (core/agent-session.js:1620). Forwarding that as a 502 reads as
   “your message failed” (the reported `send failed: … prompt_async -> 502`), so
