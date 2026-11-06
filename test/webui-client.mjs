@@ -217,10 +217,10 @@ export async function loadWebuiClient(BASE) {
   })
   installShims(BASE)
   const sse = await import(pathToFileURL(path.join(WEBUI_SRC, 'lib/sse.ts')).href)
-  const { tabs } = await import(pathToFileURL(path.join(WEBUI_SRC, 'lib/stores.ts')).href)
+  const { tabs, sessionUnread } = await import(pathToFileURL(path.join(WEBUI_SRC, 'lib/stores.ts')).href)
   const { oc, hist } = await import(pathToFileURL(path.join(WEBUI_SRC, 'lib/api.ts')).href)
   const util = await import(pathToFileURL(path.join(WEBUI_SRC, 'lib/util.ts')).href)
-  return { sse, tabs, oc, hist, util }
+  return { sse, tabs, oc, hist, util, sessionUnread }
 }
 
 /**
@@ -231,12 +231,17 @@ export async function loadWebuiClient(BASE) {
  */
 export const ui = {
   /**
-   * Tabs.svelte:64 — the tab-bar status dot. Source order is precedence, so
-   * ask > busy > dirty: `busy` is --warn (amber), `dirty && !busy` is --ok
-   * (GREEN), `ask` is --err (red). `dirty` is stores.ts's "refetch pending"
-   * flag, NOT a session status — it renders the in-flight window of a
-   * background GET /message, which is why an unconditional periodic re-pull
-   * looked like an idle session changing state.
+   * Tabs.svelte — the tab-bar status dot. Source order is precedence, so
+   * ask > busy > unread: `busy` is --warn (amber), `!busy && unread` is --ok
+   * (GREEN), `ask` is --err (red).
+   *
+   * The green is stores.ts's `sessionUnread` — "this session ended (idle/error/
+   * retry) while you were looking at another tab" — the same light the sidebar
+   * row shows, cleared by App.svelte when the tab is activated. It used to be
+   * `tab.dirty && !busy`, which is NOT a session state: `dirty` is "refetch
+   * pending", so every background GET /message painted ~350ms of green on a tab
+   * whose session was doing nothing. `unread` is a Set of session ids, read from
+   * the real store (`loadWebuiClient().sessionUnread`) — pass it, never a copy.
    */
   dotAsk(t) {
     return !!t?.ask
@@ -244,7 +249,12 @@ export const ui = {
   dotBusy(t) {
     return !!t?.busy
   },
-  /** the green one: `class:dirty={t.dirty && !t.busy}` */
+  /** the green one: `class:unread={!t.busy && $sessionUnread.has(t.id)}` */
+  dotUnread(t, unread) {
+    return !!t && !t.busy && !!unread?.has(t.id)
+  },
+  /** `tab.dirty` must NEVER reach the DOM; kept so a check can prove it is inert
+   *  (green on a fetch flag was the bug). */
   dotDirty(t) {
     return !!t?.dirty && !t?.busy
   },

@@ -66,6 +66,7 @@ const CHECKS = [
   { name: 'client-check.mjs', optional: true },
   'filter-check.mjs',
   { name: 'dot-check.mjs', optional: true },
+  { name: 'list-fresh-check.mjs', optional: true },
   { name: 'box-check.mjs', optional: true },
   { name: 'fsbox-check.mjs', optional: true },
 ]
