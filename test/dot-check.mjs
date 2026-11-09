@@ -1,21 +1,28 @@
 /**
- * The tab-bar dot must not blink on an IDLE session.
+ * The tab-bar dot reports SESSION states, never FETCH states.
  *
  * The reported symptom: a session that is open but doing nothing flashes green
  * in the tab bar at a regular cadence, and it is most visible while a SIBLING
- * tab runs a turn. The green is `Tabs.svelte`'s `class:dirty={t.dirty &&
+ * tab runs a turn. The green was `Tabs.svelte`'s `class:dirty={t.dirty &&
  * !t.busy}` — `stores.ts` documents `dirty` as "refetch pending", so the dot
- * literally renders the in-flight window of a background `GET /message`.
+ * literally rendered the in-flight window of a background `GET /message`.
  *
- * `catchUp()` is the client's sync backstop and MUST keep running on every open
- * tab: a backgrounded/locked mobile tab loses SSE frames and SSE has no replay.
- * What must not happen is that its periodic pass paints a status dot on a tab
- * that was already idle and clean — re-pulling a transcript we already hold is
- * invisible bookkeeping, not a session state.
+ * THE FIX (and the contract this check now pins): the dot reads
+ * `sessionUnread` — marked by sse.ts when a turn ENDS (idle / error / engine
+ * retry) on a tab that is not active, cleared by App.svelte when you activate
+ * it, and already the sidebar row's green light. `dirty` is inert: every code
+ * path that sets it (catchUp's periodic pass, scheduleRefetch for ANY event on
+ * an open idle tab, the non-quiet refetchNow callers — revert, fork, engine
+ * commands) may keep doing its fetch work; none of it may paint.
+ *
+ * `catchUp()` still MUST run on every open tab: a backgrounded/locked mobile tab
+ * loses SSE frames and SSE has no replay. Layers 2 and 3 hold that backstop
+ * intact while asserting the dot stays dark through it.
  *
  * Layers, all real code:
- *   layer 1  the PREDICATE (Tabs.svelte:64, verbatim below) — the dot must
- *            never be green for a tab that is not busy.
+ *   layer 1  the PREDICATE (ui.dotUnread = Tabs.svelte's class:unread, and
+ *            ui.dotDirty, which must now be unreachable) — a fetch flag paints
+ *            nothing, a session-unread does, busy wins.
  *   layer 2  the REAL client (`webui-client.mjs` runs the shipped sse.ts +
  *            stores.ts + api.ts in node) driven through the browser's own
  *            gap path: socket dies -> onerror -> backoff re-open -> onopen ->
@@ -26,6 +33,10 @@
  *            (no injected call): an idle tab while a sibling runs a long turn.
  *            `anyBusyLive()` makes the watchdog fire every 10s during that
  *            turn, which is the cadence the user sees.
+ *   layer 4  the POSITIVE half, because layers 1-3 would also pass if the dot
+ *            were deleted: a turn that ends on a background tab DOES light it.
+ *            (Clearing it on activation lives in App.svelte, which headless
+ *            cannot reach — that half is e2e/embedded/tabdot-unread.test.mjs.)
  *
  * Self-contained: seeds fixtures in a scratch dir, spawns pi-web on 8128/8129
  * (its OWN pair — telemetry-check owns 8126/8127 and polls an engine there, so
@@ -57,9 +68,20 @@ const check = (ok, label) => {
 
 // The dot predicate lives in webui-client.mjs's `ui` block, next to the other
 // copied UI predicates (renders/partsOf/thinkingBlock), so every check reads the
-// same contract. dotGreen is ui.dotDirty — Tabs.svelte:64's
-// `class:dirty={t.dirty && !t.busy}`, painted `.dot.dirty { background: var(--ok) }`.
-const dotGreen = ui.dotDirty
+// same contract. dotGreen is ui.dotUnread — Tabs.svelte's
+// `class:unread={!t.busy && $sessionUnread.has(t.id)}`, painted
+// `.dot.unread { background: var(--ok) }` — read against the REAL store, not a
+// stand-in: the client's own sse.ts is what marks it.
+const dotGreen = ui.dotUnread
+
+// The live `sessionUnread` set — the OTHER half of the dot. Read from the real
+// store (client.sessionUnread, subscribed once the webui client is loaded) so a
+// check can never drift from what sse.ts actually marks.
+let unreadNow = new Set()
+function trackUnread(sessionUnread) {
+  sessionUnread.subscribe((s) => (unreadNow = s instanceof Set ? s : new Set(s)))
+}
+// exposed to openIdleTab through the module-scope `unreadNow` above
 
 function j(p, opts = {}) {
   return new Promise((resolve, reject) => {
@@ -157,7 +179,17 @@ function watchMessageFetches() {
 }
 
 /** Open a tab the way the UI does (App.svelte openLive), run one turn so its
- *  transcript exists, and wait until the CLIENT believes it is idle. */
+ *  transcript exists, and wait until the CLIENT has WITNESSED that turn end.
+ *
+ *  Waiting on `busy === false` alone is not enough and that mistake is what made
+ *  layer 3 flake: the prompt is posted straight to the bridge, so the tab's
+ *  `busy` only rises when the engine's own `session.status busy` frame lands —
+ *  and a loop that starts before then sees `busy` undefined, exits IMMEDIATELY,
+ *  and returns a tab whose turn is still running. The next `openIdleTab` then
+ *  moves the cursor, the first tab's real `session.idle` arrives out of view,
+ *  and the unread dot lights — correctly, but not about an idle session. So:
+ *  wait for the turn to be SEEN busy, then for it to end, then for the tail
+ *  frames and the post-idle refetch to land. */
 async function openIdleTab(client, title) {
   const { tabs, oc } = client
   const created = await j('/oc/session', { method: 'POST', body: { cwd: scratch, title: `dot-${title}` } })
@@ -166,7 +198,13 @@ async function openIdleTab(client, title) {
   const info = await oc.session(sid)
   tabs.open({ id: sid, title: info?.title || sid.slice(0, 14), messages: [], live: true })
   await j(`/oc/session/${sid}/prompt_async`, { method: 'POST', body: { parts: [{ type: 'text', text: `warm ${title}` }] } })
-  for (let i = 0; i < 300 && tabs.snapshot(sid)?.busy; i++) await sleep(100)
+  for (let i = 0; i < 100 && tabs.snapshot(sid)?.busy !== true; i++) await sleep(50)
+  check(tabs.snapshot(sid)?.busy === true, `${title}: the warm turn was witnessed busy (setup invariant)`, `busy=${tabs.snapshot(sid)?.busy}`)
+  for (let i = 0; i < 300 && tabs.snapshot(sid)?.busy === true; i++) await sleep(100)
+  await sleep(400) // the turn's tail frames (message.updated / session.updated)
+  for (let i = 0; i < 100 && !(tabs.snapshot(sid)?.messages?.length ?? 0); i++) await sleep(50)
+  await sleep(500) // and its post-idle refetch, so the tab starts CLEAN
+  if (unreadNow.has(sid)) throw new Error(`setup: ${title} was marked unread by its own warm turn`)
   return sid
 }
 
@@ -186,33 +224,44 @@ async function settleIdle(tabs, sid, budget = 600) {
 }
 
 /** Subscribe and count green windows on one tab (edge-triggered, so a store
- *  notify that merely re-fires the same state does not double-count). */
+ *  notify that merely re-fires the same state does not double-count). The green
+ *  is a function of TWO stores — the tab list and `sessionUnread` — so both
+ *  feed the same evaluator; a mark that lands without a tab change still counts. */
 function watchGreen(tabs, sid) {
   let green = 0
   const transitions = []
   let prev = false
-  const unsub = tabs.subscribe((all) => {
-    const t = all.find((x) => x.id === sid)
+  const evalNow = () => {
+    const t = tabs.snapshot(sid)
     if (!t) return
-    const g = dotGreen(t)
+    const g = dotGreen(t, unreadNow)
     if (g !== prev) {
       if (g) green++
       transitions.push(g ? 'GREEN' : 'off')
       prev = g
     }
-  })
-  return { get green() { return green }, transitions, unsub }
+  }
+  const unsubTabs = tabs.subscribe(evalNow)
+  evalNow()
+  return { get green() { return green }, transitions, unsub: () => unsubTabs() }
 }
 
 // ===========================================================================
-// Layer 1 — the predicate. The dot is a pure function of the tab store, so the
-// store state the client leaves on an idle tab decides whether the bar is green.
+// Layer 1 — the predicate. The dot is a pure function of (tab, sessionUnread),
+// so the store state the client leaves behind decides whether the bar is green.
+// The old contract — "green == a refetch is in flight" — is asserted FALSE here,
+// which is the half that lets this check catch a regression that re-renders dirty.
 // ===========================================================================
 async function casePredicate() {
   console.log('\n===== layer 1: the Tabs.svelte dot predicate =====')
-  check(dotGreen({ dirty: true, busy: false }) === true, 'dirty && !busy renders green (this is the flash)')
-  check(dotGreen({ dirty: false, busy: false }) === false, 'a clean idle tab shows no dot')
-  check(dotGreen({ dirty: true, busy: true }) === false, 'busy wins over dirty (amber, not green)')
+  const sid = 'ses_predicate'
+  check(dotGreen({ id: sid }, new Set([sid])) === true, 'a session that ended out of view renders green (the real signal)')
+  check(dotGreen({ id: sid, busy: true }, new Set([sid])) === false, 'busy wins over unread (amber, not green)')
+  check(dotGreen({ id: sid }, new Set()) === false, 'an idle session you have seen shows no dot')
+  // the bug, in predicate form: dirty was "refetch pending" and every background
+  // GET /message set it for ~350ms. It must paint NOTHING, at any busy state.
+  check(dotGreen({ id: sid, dirty: true }, new Set()) === false, 'a refetch in flight paints nothing (the 353ms flash)')
+  check(dotGreen({ id: sid, dirty: true, busy: false }, new Set()) === false, 'dirty && !busy — the exact old predicate — is inert')
 }
 
 // ===========================================================================
@@ -289,7 +338,7 @@ async function caseGapReconcile() {
   check(healed?.busy !== true, 'catchUp() still un-pins a stale busy=true from GET /session/status (mid-pass: ' + String(midPass?.busy) + ')')
 
   // And it must not leave the dot lit afterwards.
-  check(dotGreen(after) === false, 'and the tab ends the pass dot-clean')
+  check(dotGreen(after, unreadNow) === false, 'and the tab ends the pass dot-clean')
 }
 
 // ===========================================================================
@@ -338,12 +387,51 @@ async function caseSiblingTurn() {
   check(dot.green === 0, `the idle tab never flashed green during the sibling's turn (${dot.green} flash(es))`)
 }
 
+// ===========================================================================
+// Layer 4 — the POSITIVE half. Layers 1-3 assert the dot stays dark; they would
+// all pass if the dot were simply deleted. This one drives a real turn to
+// completion on a tab that is NOT under the cursor and requires the green to
+// appear, once, and to STAY (it is "news you have not seen", not a flash).
+// ===========================================================================
+async function caseUnreadLights() {
+  console.log('\n===== layer 4: a turn ending on a background tab DOES light it =====')
+  const { sse, tabs } = client
+  sse.startEvents()
+
+  const A = await openIdleTab(client, 'lit-cursor') // opens + activates
+  const B = await openIdleTab(client, 'lit-bg') // opens + activates, A goes background
+  tabs.setActive(A) // cursor back on A; B is now an idle background tab
+  await sleep(500)
+  check(dotGreen(tabs.snapshot(B), unreadNow) === false, 'B starts dark (its first turn ended while it was active)')
+  check(!unreadNow.has(A), 'and the tab under the cursor is never marked unread')
+
+  const dot = watchGreen(tabs, B)
+  await j(`/oc/session/${B}/prompt_async`, { method: 'POST', body: { parts: [{ type: 'text', text: 'turn while I look elsewhere' }] } })
+  for (let i = 0; i < 100 && tabs.snapshot(B)?.busy !== true; i++) await sleep(50)
+  let sawBusy = tabs.snapshot(B)?.busy === true
+  for (let i = 0; i < 300; i++) {
+    const t = tabs.snapshot(B)
+    if (!t) break
+    if (t.busy) sawBusy = true
+    if (sawBusy && t.busy === false) break
+    await sleep(100)
+  }
+  await sleep(600)
+  dot.unsub()
+
+  check(sawBusy, 'B ran a real turn while A held the cursor')
+  console.log(`  green windows: ${dot.green}   transitions: ${dot.transitions.join(' ') || '(none)'}`)
+  check(dot.green === 1, `B lit green exactly once, when its turn ended (${dot.green})`, dot.transitions.join(' '))
+  check(dotGreen(tabs.snapshot(B), unreadNow) === true, 'and it STAYS lit until you look — the light is a state, not an event blip')
+}
+
 // Load the CLIENT before booting anything: a missing sibling webui checkout is
 // a SKIP (exit 2) with a pointer, never a product failure and never a wasted
 // server spawn.
 let client
 try {
   client = await loadWebuiClient(BASE)
+  trackUnread(client.sessionUnread)
   installGapEventSource()
 } catch (e) {
   const skip = webuiSkip(e)
@@ -364,7 +452,7 @@ try {
   process.exit(1)
 }
 
-for (const c of [casePredicate, caseGapReconcile, caseSiblingTurn]) {
+for (const c of [casePredicate, caseGapReconcile, caseSiblingTurn, caseUnreadLights]) {
   try {
     await c()
   } catch (e) {
