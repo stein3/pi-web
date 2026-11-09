@@ -746,6 +746,7 @@ async function handleFork(req, res, raw, s) {
       time: { created: meta?.created ?? Date.now(), updated: meta?.updated ?? Date.now() },
       ...(meta?.tokens ? { tokens: meta.tokens } : {}),
       ...(meta?.tokens_generated ? { tokens_generated: meta.tokens_generated } : {}),
+      ...(meta?.tokens_input ? { tokens_input: meta.tokens_input } : {}),
       cost: 0,
       model: { providerID: meta?.model_provider ?? '', id: meta?.model ?? '' },
       revert: null,

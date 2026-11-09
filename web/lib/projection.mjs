@@ -53,10 +53,12 @@ function ocSession(s, publicId, withFile = true) {
     title: title || undefined,
     cwd: s.cwd || undefined,
     time: { created: Date.parse(s.createdAt) || Date.now(), updated },
-    // cumulative generated tokens (output+reasoning over every assistant message), same
-    // definition as the history projection, so a live tab's overlay cannot stay frozen at
-    // an older partial sum. Omitted for an all-zero tally, exactly like the history rows.
+    // cumulative token totals over EVERY assistant message, same definition as
+    // the history projection, so a live tab's overlay cannot stay frozen at an
+    // older partial sum. Omitted for an all-zero tally, exactly like the
+    // history rows.
     ...(meta?.tokens_generated ? { tokens_generated: meta.tokens_generated } : {}),
+    ...(meta?.tokens_input ? { tokens_input: meta.tokens_input } : {}),
     cost: 0,
     agent: undefined,
     model: s.model ? { providerID: s.model.provider || '', id: s.model.id || '' } : undefined,
@@ -187,10 +189,17 @@ function readSessionMeta(file, st) {
   // the same SELF-ONLY scope: pi-web sessions have no parent link, so the
   // webui's descendant rollup is a no-op here.
   let generated = 0
+  let promptFresh = 0
   for (const m of msgs) {
     const u = m.message?.role === 'assistant' ? m.message.usage : null
     if (!u) continue
     generated += (u.output ?? u.completionTokens ?? 0) + (u.reasoning ?? 0)
+    // Fresh prompt side: uncached input + what it cost to WRITE the cache. Not
+    // `cacheRead` — that is the same context re-sent every turn, and summing it
+    // makes a session's number scale with turn count, not work done. Same
+    // `fresh` definition as the webui's promptTally (intokens.ts) and as
+    // chatserver's IN_SUM_SQL for opencode sessions.
+    promptFresh += (u.input ?? u.promptTokens ?? 0) + (u.cacheWrite ?? 0)
   }
   return {
     file,
@@ -210,6 +219,7 @@ function readSessionMeta(file, st) {
     model_provider: modelChange?.provider ?? '',
     ...(tokens ? { tokens } : {}),
     ...(generated ? { tokens_generated: generated } : {}),
+    ...(promptFresh ? { tokens_input: promptFresh } : {}),
     // an explicit name (any session_info entry) vs the prompt-derived fallback:
     // the bridge must never rename a session pi or the operator already named
     named: !!info,

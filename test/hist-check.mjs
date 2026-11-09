@@ -1,16 +1,19 @@
 // Headless regression check: the token fields the webui sidebar row reads.
 //
-// The sidebar's token stat is GENERATED tokens = output + reasoning summed over
-// every assistant message (webui/src/lib/gentokens.ts). It replaced the context
-// estimate (`tokens`: one newest usage record, input+output+cacheRead), which
-// reads as ~95%+ cache reads on real history and grows with turn count rather
-// than work done. This check pins both fields on the projection so a future
-// edit can't quietly redefine the row again:
+// The sidebar's token stat is GENERATED + FRESH INPUT: (output + reasoning) and
+// (input + cacheWrite), each summed over every assistant message
+// (webui/src/lib/gentokens.ts). It replaced the context estimate (`tokens`: one
+// newest usage record, input+output+cacheRead), which reads as ~95%+ cache reads
+// on real history and grows with turn count rather than work done. This check
+// pins all three fields on the projection so a future edit can't quietly
+// redefine the row again:
 //   1. `tokens_generated` sums output+reasoning across ALL assistant messages,
 //      counts `reasoning`, and ignores user-message usage;
-//   2. it is a different number from `tokens` (the two must not be conflated);
-//   3. an all-zero usage record yields NO `tokens_generated` key at all — the
-//      webui falls back rather than rendering 0 forever.
+//   2. `tokens_input` sums input+cacheWrite the same way — cacheRead is NOT in
+//      it (that is the re-sent context), and user-message usage is excluded;
+//   3. both are different numbers from `tokens` (the three must not be conflated);
+//   4. an all-zero usage record yields NEITHER key — the webui falls back rather
+//      than rendering 0 forever.
 //
 // Self-contained: seeds a scratch pi dir from generated fixtures, spawns pi-web,
 // asserts over the HTTP API, kills its own child (exact PID).
@@ -55,7 +58,7 @@ function writeSession(file, id, title, msgs) {
       type: 'message', id: 'u1', parentId: 'm1', timestamp: t(20),
       // user messages carry usage in some pi builds — they must never count as
       // generated output
-      message: { role: 'user', content: [{ type: 'text', text: 'go' }], usage: usage({ output: 999 }), timestamp: Date.parse(t(20)) },
+      message: { role: 'user', content: [{ type: 'text', text: 'go' }], usage: usage({ input: 777, output: 999 }), timestamp: Date.parse(t(20)) },
     },
   ]
   let pid = 'u1'
@@ -76,10 +79,11 @@ const SDIR = path.join(scratch, 'sessions')
 const fname = (id) => `2026-01-01T00-00-00-000Z_${id}.jsonl`
 
 // A: two assistant turns. generated = (120+30) + (80+0) = 230.
-//    context estimate (newest record) = 6000+80+0 = 6080 — deliberately ≠ 230.
+//    fresh input = (5000+11) + (6000+0) = 11011 — cacheRead 9000 excluded.
+//    context estimate (newest record) = 6000+80+0 = 6080 — deliberately ≠ both.
 const A = '01aa0000-0000-7000-8000-00000000000a'
 writeSession(path.join(SDIR, WS_SLUG, fname(A)), A, 'hist-check fixture A', [
-  { input: 5000, output: 120, reasoning: 30, cacheRead: 9000 },
+  { input: 5000, output: 120, reasoning: 30, cacheRead: 9000, cacheWrite: 11 },
   { input: 6000, output: 80, cacheRead: 0 },
 ])
 // B: every usage record all-zero (aborted / provider-silent turns) → no key
@@ -140,16 +144,24 @@ try {
   check(rc?.title !== 'named at creation', 'the creation title never survives a rename', `title=${JSON.stringify(rc?.title)}`)
   if (ra) {
     check(ra.tokens_generated === 230, 'tokens_generated sums output+reasoning over every assistant msg', `got ${ra.tokens_generated}, want 230`)
+    check(ra.tokens_input === 11011, 'tokens_input sums input+cacheWrite, cacheRead excluded', `got ${ra.tokens_input}, want 11011`)
     check(ra.tokens === 6080, 'tokens stays the newest-record context estimate', `got ${ra.tokens}, want 6080`)
     check(ra.tokens_generated !== ra.tokens, 'the two fields are not the same number', `${ra.tokens_generated} vs ${ra.tokens}`)
+    check(ra.tokens_input !== ra.tokens, 'nor is the fresh-input sum the context estimate', `${ra.tokens_input} vs ${ra.tokens}`)
     check(
       ra.tokens_generated < 1000,
       'user-message usage (999 output) is not counted as generated',
       `generated=${ra.tokens_generated} (would be 1229 if the user row counted)`,
     )
+    check(
+      ra.tokens_input === 11011,
+      'user-message usage (777 input) is not counted as fresh input',
+      `tokens_input=${ra.tokens_input} (would be 11788 if the user row counted)`,
+    )
   }
   if (rb) {
     check(rb.tokens_generated === undefined, 'all-zero usage emits no tokens_generated key', JSON.stringify(rb.tokens_generated))
+    check(rb.tokens_input === undefined, 'all-zero usage emits no tokens_input key', JSON.stringify(rb.tokens_input))
   }
 } finally {
   stop()
