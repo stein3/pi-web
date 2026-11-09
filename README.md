@@ -81,6 +81,7 @@ Tunables (all optional):
 | `PI_WEB_REAP_INTERVAL_MS` | `60000` | reap sweep interval |
 | `PI_WEB_SUMMARIZE_WAIT_MS` | `40000` | `/summarize` answers "started" past this, outcome continues over SSE |
 | `PI_WEB_COMPACT_RPC_MS` | `600000` | ceiling on pi's `compact` RPC |
+| `PI_WEB_TOOL_PARTIAL_CHARS` | `8192` | tail cap on a RUNNING tool's live output preview (`0` = uncapped); the completed frame is always the whole result |
 | `PI_CODING_AGENT_DIR`, `PI_CWD`, `WEBUI_DIST` | — | same meaning as the flags |
 
 ## Checks

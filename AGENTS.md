@@ -86,6 +86,19 @@ moved verbatim; the entry keeps boot + the `liveManager.addClient` wiring. The
   LAST frame is blind: the `toolResult` `message_end` re-complete fires *after*
   `tool_execution_end` and heals a blanked field, so the check demands text on
   every `completed` frame — that is the only way a live-path regression shows up.
+- **A RUNNING tool streams TEXT, not pi's object.** `tool_execution_update` is
+  the only event that carries a command's output while it runs, and its
+  `partialResult` is the whole ToolResult OBJECT (`{content, details}`) exactly
+  like `result` at end — handed over raw it is a non-string, the webui's
+  `toolOutputOf()` drops non-strings, and the row sits at "…" until the command
+  returns: the streaming arrived and was thrown away. So `liveToolText()`
+  unwraps AND tail-caps (`PI_WEB_TOOL_PARTIAL_CHARS`, 8 KiB): pi re-sends the
+  whole retained window every ~100 ms and that window saturates at pi's own
+  50 KB cap, so uncapped a 90-second chatty command is ~45 MB per tab for a row
+  that displays one line. The `tool_execution_end` frame stays uncapped — it is
+  authoritative, and a preview that gets cut is not. `test/toolstream-check.mjs`
+  (fake pi under `FAKE_PI_PARTIAL=1`) holds the live path; `test/unit/content.test.mjs`
+  holds the cap.
 - **Fork is a FILE operation, never pi's `fork`/`clone` RPC, and it copies the
   WHOLE transcript.** pi's runtime fork REBINDS the live child to the new
   transcript — right for the TUI, which switches into the fork, wrong here, where

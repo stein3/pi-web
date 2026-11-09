@@ -23,6 +23,32 @@ function safeJson(s) {
   }
 }
 /**
+ * The text a RUNNING tool's partial frame carries.
+ *
+ * Not just `textOf`, for two reasons:
+ *  - pi's `tool_execution_update.partialResult` is the whole ToolResult OBJECT
+ *    ({ content, details }, docs/json.md), and the webui's `toolOutputOf()`
+ *    returns '' for a non-string — so passing it raw was indistinguishable
+ *    from "no output yet", and a long command showed a spinner until it
+ *    returned (test/toolstream-check.mjs).
+ *  - every update re-sends the WHOLE retained tail, which saturates at pi's own
+ *    output cap (measured: 4000 lines fed -> a 50 KB snapshot) at roughly one
+ *    frame per BASH_UPDATE_THROTTLE_MS (100 ms, core/tools/renderers/bash.js).
+ *    Uncapped that is ~45 MB per browser tab for a 90-second chatty command,
+ *    for a collapsed row that displays ONE line. So keep the tail — the part
+ *    that changes — and let `tool_execution_end` carry the authoritative whole
+ *    result. Cut on a line boundary so the retained text never opens mid-line.
+ */
+const LIVE_TOOL_TEXT_MAX = Math.max(0, Number(process.env.PI_WEB_TOOL_PARTIAL_CHARS ?? 8192))
+function liveToolText(partial, max = LIVE_TOOL_TEXT_MAX) {
+  const s = textOf(partial)
+  if (!max || s.length <= max) return s
+  let cut = s.length - max
+  const nl = s.indexOf('\n', cut)
+  if (nl !== -1 && nl + 1 < s.length) cut = nl + 1
+  return s.slice(cut)
+}
+/**
  * pi stamps messages with epoch **milliseconds numbers** (`1792713118085`),
  * not ISO strings — and `Date.parse(number)` is NaN (it stringifies first),
  * which silently turned every `created` into "right now". Accept numbers
@@ -87,4 +113,4 @@ function lastActivityMs(entries, header, fallback = 0) {
   return Math.max(best, toMs(header?.timestamp)) || fallback
 }
 
-export { isoMs, lastActivityMs, safeJson, textOf, toMs }
+export { isoMs, lastActivityMs, liveToolText, safeJson, textOf, toMs }

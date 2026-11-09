@@ -1,6 +1,6 @@
 // pi-web/lib/live-events.mjs — live pi/tau events -> opencode SSE.
 import { compactingWait, compactionId, compactionRow, settleCompaction } from './compaction.mjs'
-import { isoMs, safeJson, textOf } from './content.mjs'
+import { isoMs, liveToolText, safeJson, textOf } from './content.mjs'
 import { newDerived, noteDerived } from './engine.mjs'
 import { LIVE_ROLES, messagesOf, msgId } from './ids.mjs'
 import { emitFor, emitSessionUpdated, infoSig } from './notify.mjs'
@@ -286,7 +286,15 @@ function onPiEvent(tauId, ev) {
             t === 'tool_execution_end' ? (ev.isError ? 'error' : 'completed') : 'running',
           title: toolTitle(ev.toolName, input),
           input,
-          output: t === 'tool_execution_end' ? textOf(res) : (partial ?? ''),
+          // pi hands `partialResult` as the WHOLE ToolResult object ({ content,
+          // details }) exactly like `result` at end (docs/json.md), so it needs
+          // the same textOf unwrap. Passing it raw made every RUNNING frame
+          // carry an object, the webui's toolOutputOf() returns '' for a
+          // non-string, and a long command showed nothing but "…" until it
+          // returned — streaming updates arrived and were thrown away.
+          // The partial is a TAIL-CAPPED preview (liveToolText); the end frame
+          // is the authoritative whole result and stays uncapped.
+          output: t === 'tool_execution_end' ? textOf(res) : liveToolText(partial),
           // live path: `ev.result` is the ToolResult object, details included
           metadata,
           time: { start, ...(t === 'tool_execution_end' ? { end: now } : {}) },

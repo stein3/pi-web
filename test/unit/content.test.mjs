@@ -1,7 +1,7 @@
 // Unit tests for web/lib/content.mjs — pure string extraction.
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { textOf, safeJson, isoMs, lastActivityMs, toMs } from '../../web/lib/content.mjs'
+import { textOf, safeJson, isoMs, lastActivityMs, liveToolText, toMs } from '../../web/lib/content.mjs'
 
 test('textOf: string passthrough', () => {
   assert.equal(textOf('hello'), 'hello')
@@ -97,4 +97,29 @@ test('toMs: 0 for anything unusable (isoMs would say "now")', () => {
   assert.equal(toMs('nope'), 0)
   assert.equal(toMs(NaN), 0)
   assert.equal(toMs(1700000000000), 1700000000000)
+})
+// ---- liveToolText: the text a RUNNING tool's partial frame carries ----
+const tr = (t) => ({ content: [{ type: 'text', text: t }] })
+
+test('liveToolText: unwraps pi partialResult to a STRING', () => {
+  // the bug this guards: passing the raw object made the webui's toolOutputOf()
+  // return '', so a long command showed nothing until it returned.
+  assert.equal(liveToolText(tr('probe\n')), 'probe\n')
+  assert.equal(liveToolText(tr('x'), 9000), 'x')
+  assert.equal(liveToolText(undefined), '')
+  assert.equal(liveToolText({ content: [] }), '')
+})
+
+test('liveToolText: caps the tail, on a line boundary', () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `log ${i} ${'x'.repeat(20)}`)
+  const out = liveToolText(tr(lines.join('\n') + '\n'), 2000)
+  assert.ok(out.length <= 2000, `cap respected (got ${out.length})`)
+  assert.ok(out.startsWith('log '), `cut at a line start, not mid-line: ${JSON.stringify(out.slice(0, 12))}`)
+  assert.ok(out.trimEnd().endsWith('log 399 ' + 'x'.repeat(20)), 'the newest lines survive — that is what the row previews')
+  assert.ok(!out.includes(lines[0]), 'the head of the retained tail is what got dropped')
+})
+
+test('liveToolText: max 0 disables the cap (no silent truncation of a whole result)', () => {
+  const big = 'y'.repeat(50000)
+  assert.equal(liveToolText(tr(big), 0).length, 50000)
 })

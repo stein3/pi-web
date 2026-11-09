@@ -267,6 +267,26 @@ const EXTRA_ARGS_JSON = '{"action":"search","query":"token cost"}'
 const EXTRA_TEXT = '#11 [fact/demo] (1.42) first matched line\n#12 [rule/demo] (1.10) second matched line'
 const EXTRA_RESULT = { content: [{ type: 'text', text: EXTRA_TEXT }] }
 
+// Real pi reports a RUNNING tool's output as it arrives: bash.ts calls onUpdate
+// every BASH_UPDATE_THROTTLE_MS (100ms) with a partialResult whose `content` is
+// a fresh snapshot of the whole tail — it REPLACES, never appends (docs/json.md
+// tool_execution_update). Scripted only when a check asks (FAKE_PI_PARTIAL=1):
+// other checks pin this turn's exact frame counts.
+const PARTIAL = process.env.FAKE_PI_PARTIAL === '1'
+const BASH_ARGS = { command: 'echo hi' }
+// A faithful model of pi's retained tail (core/tools/output-accumulator.js):
+// each snapshot is the WHOLE window, lines are APPENDED as the command runs, and
+// once the window is full the EARLIEST lines fall off it. Filler is what makes
+// a bridge-side cap actually bite in a check.
+const PARTIAL_FILLER = Array.from({ length: 60 }, (_, i) => `filler ${i}`)
+const PARTIAL_SNAPSHOTS = [
+  '',
+  'probe: adapter idle\n',
+  'probe: adapter idle\ncaptured 1s\n',
+  'probe: adapter idle\ncaptured 1s\n' + PARTIAL_FILLER.join('\n') + '\n',
+  'captured 1s\n' + PARTIAL_FILLER.slice(20).join('\n') + '\ncaptured 2s\nhi\n',
+]
+
 let running = false
 let aborted = false
 let followMode = 'one-at-a-time'
@@ -370,10 +390,24 @@ async function emitAssistant(text) {
 }
 
 async function runTools() {
-  out({ type: 'tool_execution_start', toolCallId: 'call_1', toolName: 'bash', args: { command: 'echo hi' } })
+  out({ type: 'tool_execution_start', toolCallId: 'call_1', toolName: 'bash', args: BASH_ARGS })
   out({ type: 'tool_execution_start', toolCallId: 'call_2', toolName: 'read', args: { path: '/tmp/x.txt' } })
   out({ type: 'tool_execution_start', toolCallId: 'call_3', toolName: 'edit', args: EDIT_ARGS })
   if (EXTRA_TOOL) out({ type: 'tool_execution_start', toolCallId: 'call_extra', toolName: EXTRA_TOOL, args: { action: 'search', query: 'token cost' } })
+  if (PARTIAL) {
+    // pi's own order for bash: an empty first frame (onUpdate({content: []})),
+    // then a growing snapshot per throttle window, while the child runs.
+    for (const s of PARTIAL_SNAPSHOTS) {
+      out({
+        type: 'tool_execution_update',
+        toolCallId: 'call_1',
+        toolName: 'bash',
+        args: BASH_ARGS,
+        partialResult: { content: s ? [{ type: 'text', text: s }] : [] },
+      })
+      await sleep(80)
+    }
+  }
   await sleep(TOOL_MS)
   // pi's tool_execution_end hands over the WHOLE ToolResult object
   // ({ content, details }), not its content blocks.
