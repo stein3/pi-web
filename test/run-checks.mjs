@@ -50,6 +50,7 @@ const CHECKS = [
   'diff-check.mjs',
   'delete-check.mjs',
   'compact-check.mjs',
+  { name: 'compaction-dismiss-check.mjs', optional: true },
   'hist-check.mjs',
   'order-check.mjs',
   'title-check.mjs',
@@ -105,6 +106,7 @@ const PORT_ALIASES = [
   'FSBOX_CHECK_PORT',
   'FORK_CHECK_PORT',
   'CWD_CHECK_PORT',
+  'CMP_DISMISS_CHECK_PORT',
 ]
 
 const base = Number(process.env.CHECK_PORT || 8126)
