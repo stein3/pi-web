@@ -12,3 +12,4 @@ web/.meta.json
 .vscode/
 compose.override.yml
 config/pi-agent/
+Dockerfile.local

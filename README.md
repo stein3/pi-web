@@ -54,6 +54,39 @@ clone (`../opencode/webui/dist`), the agent dir is `../config/pi-agent`. Overrid
 with `--dist` / `WEBUI_DIST` and `--dir` / `PI_CODING_AGENT_DIR` if your layout
 differs (the container always passes both explicitly).
 
+## Local-only image overrides
+
+The tracked `Dockerfile` is the portable image. Machine-specific packages and
+compose settings belong in ignored files:
+`compose.override.yml` (Docker Compose loads it automatically) and `Dockerfile.local`
+(rule in `.gitignore`). [`Dockerfile.local.example`](Dockerfile.local.example)
+is a complete, working sample with an example apt layer (7z, ffmpeg).
+
+```bash
+cp Dockerfile.local.example Dockerfile.local   # then edit its package list
+```
+
+Point the build at it in `compose.override.yml`:
+
+```yaml
+services:
+  pi-web:
+    build:
+      dockerfile: Dockerfile.local
+```
+
+The usual command then builds the local image:
+
+```bash
+sudo docker compose up -d --build pi-web
+```
+
+Remove that `build` block to go back to the stock `Dockerfile`. Docker has no
+`include`, and `FROM pi-web:latest` inside `Dockerfile.local` would be a
+circular dependency on the image this very build produces, so the local file is
+a full copy: when the tracked `Dockerfile` changes, refresh with
+`cp Dockerfile Dockerfile.local` and re-append your own layers.
+
 ## Configuration
 
 All of it lives in the pi agent dir (`--dir`, default `~/.pi/agent`), which is
@@ -137,4 +170,4 @@ a check.
 
 `AGENTS.md` (operator notes: hostnames, provider quirks, LAN details),
 `config/pi-agent/` (auth, model store, session JSONL), `.env`,
-`compose.override.yml`.
+`compose.override.yml`, `Dockerfile.local`.
