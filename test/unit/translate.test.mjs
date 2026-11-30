@@ -28,6 +28,22 @@ test('toolWindow with no result is empty', () => {
   assert.deepEqual(toolWindow(null, 1000), {})
 })
 
+test('toOcMessages carries a failed turn as an error frame (pi has no `error` key)', () => {
+  const entries = [
+    { type: 'session', id: 's' },
+    { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'partial' }], timestamp: 1000, stopReason: 'error', errorMessage: 'Provider finish_reason: network_error' } },
+    { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'cut' }], timestamp: 2000, stopReason: 'aborted', errorMessage: 'This operation was aborted' } },
+    { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'fine' }], timestamp: 3000, stopReason: 'stop' } },
+  ]
+  const out = toOcMessages(entries)
+  assert.equal(out.length, 3)
+  // identical to what the live message_end frame emits (util.turnErr), so the
+  // webui's tile and its inline row cannot disagree after a refetch
+  assert.deepEqual(out[0].error, { name: 'APIError', data: { message: 'Provider finish_reason: network_error' } })
+  assert.deepEqual(out[1].error, { name: 'MessageAbortedError', data: { message: 'This operation was aborted' } })
+  assert.equal(out[2].error, undefined)
+})
+
 test('toOcMessages projects a user+assistant turn and counts only assistant usage', () => {
   const entries = [
     { type: 'session', id: 's' },

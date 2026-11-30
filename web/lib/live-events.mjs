@@ -11,7 +11,7 @@ import { liveManager } from './tau.mjs'
 import { noteUnhandled } from './telemetry.mjs'
 import { PARTIAL_CAP, TOOL_TITLE_MS, partialTitle, toolTitle } from './titles.mjs'
 import { toOcMessage, toolMetadata, toolWindow } from './translate.mjs'
-import { apiErr } from './util.mjs'
+import { abortErr, apiErr, turnErr } from './util.mjs'
 
 function onTauFrame(frame) {
   // `created` is a tab attaching to a child (new or resumed) — always announce.
@@ -47,6 +47,13 @@ function onTauFrame(frame) {
     return
   }
   onPiEvent(frame.sessionId, frame.event)
+}
+
+// Every session.error frame goes through here, so the envelope is built once
+// and the NAME (APIError vs MessageAbortedError — which decides red tile vs
+// muted note) comes from util's builders rather than a per-site literal.
+function sessionError(tauId, error) {
+  emitFor(tauId, 'session.error', { sessionID: tauId, error })
 }
 
 function onPiEvent(tauId, ev) {
@@ -235,12 +242,9 @@ function onPiEvent(tauId, ev) {
       })
     } else if (a.type === 'error') {
       const aborted = /abort/i.test(String(a.reason ?? ''))
-      emitFor(tauId, 'session.error', {
-        sessionID: tauId,
-        error: aborted
-          ? { name: 'MessageAbortedError', data: { message: 'aborted' } }
-          : { name: 'APIError', data: { message: String(a.error ?? a.reason ?? 'provider error') } },
-      })
+      sessionError(tauId, aborted
+        ? abortErr('aborted')
+        : apiErr(a.error ?? a.reason ?? 'provider error'))
     } else {
       noteUnhandled('pi-assistant-event', a.type, a)
     }
@@ -338,12 +342,12 @@ function onPiEvent(tauId, ev) {
   }
 
   if (t === 'message_end' && ev.message && LIVE_ROLES.has(ev.message.role)) {
-    if (ev.message.errorMessage) {
-      emitFor(tauId, 'session.error', {
-        sessionID: tauId,
-        error: { name: 'APIError', data: { message: String(ev.message.errorMessage) } },
-      })
-    }
+    // pi records a failed turn on the MESSAGE, and its streaming `error` event
+    // does not fire for every turn that ends that way. turnErr() is the same
+    // builder the history projection uses, so the live frame and the row the
+    // read path produces cannot disagree about the name.
+    const terr = turnErr(ev.message)
+    if (terr) sessionError(tauId, terr)
     // authoritative resync: re-project the whole message so any block missed
     // while disconnected lands with the same ids the read path produces
     const cur = e.cur
@@ -458,12 +462,9 @@ function onPiEvent(tauId, ev) {
       // "Compacting…" strip never clears. A cancelled compaction is a user
       // abort, not an error: opencode's own abort marker is what the webui
       // filters out of its error tiles.
-      emitFor(tauId, 'session.error', {
-        sessionID: tauId,
-        error: ev.aborted
-          ? { name: 'MessageAbortedError', data: { message: 'Compaction cancelled' } }
-          : apiErr(ev.errorMessage ?? 'Compaction failed'),
-      })
+      sessionError(tauId, ev.aborted
+        ? abortErr('Compaction cancelled')
+        : apiErr(ev.errorMessage ?? 'Compaction failed'))
     }
     emitFor(tauId, 'session.idle', { sessionID: tauId })
     return

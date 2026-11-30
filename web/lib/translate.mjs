@@ -4,6 +4,7 @@ import { compactionRow } from './compaction.mjs'
 import { isoMs, safeJson, textOf } from './content.mjs'
 import { LIVE_ROLES, messagesOf, msgId } from './ids.mjs'
 import { toolTitle } from './titles.mjs'
+import { turnErr } from './util.mjs'
 
 // ---------------------------------------------------------------------------
 // pi message -> opencode message (the one real translation)
@@ -156,7 +157,7 @@ function toOcMessage(m, mid, results) {
     tokens: anyTokens ? tokens : undefined,
     modelID: m.model ?? undefined,
     providerID: m.provider ?? undefined,
-    error: m.errorMessage ?? m.error ?? undefined,
+    error: turnErr(m) ?? undefined,
     parts,
   }
 }

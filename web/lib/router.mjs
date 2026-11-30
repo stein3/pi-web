@@ -16,7 +16,7 @@ import { completeDirectories, liveManager, navigateTree } from './tau.mjs'
 import { unhandled } from './telemetry.mjs'
 import { entryIdInChain, filesCache, invalidateFilesCache, messageEntryId, readHeaderCwd } from './transcript.mjs'
 import { toOcMessages } from './translate.mjs'
-import { apiErr, expandHome, fileToImage, liveCwd } from './util.mjs'
+import { apiErr, busyErr, expandHome, fileToImage, liveCwd } from './util.mjs'
 
 // --- stubs for opencode-only surfaces --------------------------------------
 const EMPTY = {
@@ -429,11 +429,7 @@ async function handleApi(req, res, url) {
           console.log(`[send] ${s.id}: pi is compacting — holding the prompt (${COMPACT_SEND_WAIT_MS}ms) until the summary lands`)
           const settled = await waitForCompactionEnd(s.id, COMPACT_SEND_WAIT_MS)
           if (!settled)
-            return sendJson(
-              res,
-              { name: 'SessionBusyError', error: String(resp.error ?? 'compaction in progress') },
-              409,
-            )
+            return sendJson(res, busyErr(resp.error ?? 'compaction in progress'), 409)
           // another tab may have started a turn while we waited: then this is a
           // queue request, exactly as the client asked for it
           if (s.isStreaming) cmd.streamingBehavior = delivery === 'steer' ? 'steer' : 'followUp'
@@ -579,7 +575,7 @@ async function handleApi(req, res, url) {
       if (!mid) return sendJson(res, apiErr('messageID is required'), 400)
       if (s.isStreaming || (s.abortState && s.abortState !== 'idle')) {
         // the webui's isSessionBusy() aborts and retries — the shape is the contract
-        return sendJson(res, { error: 'session is streaming', name: 'SessionBusyError' }, 409)
+        return sendJson(res, busyErr('session is streaming'), 409)
       }
       const e = entryFor(s.id)
       const nav0 = await messageEntryId(s, mid)
@@ -590,7 +586,7 @@ async function handleApi(req, res, url) {
         nav = await navigateTree(s, nav0.entryId)
       } catch (err) {
         const msg = String(err?.message ?? err)
-        if (/streaming/i.test(msg)) return sendJson(res, { error: 'session is streaming', name: 'SessionBusyError' }, 409)
+        if (/streaming/i.test(msg)) return sendJson(res, busyErr('session is streaming'), 409)
         return sendJson(res, apiErr(`failed to move the session leaf: ${msg}`), 502)
       }
       // the boundary every client truncates its view at (webui applyRevert)

@@ -6,6 +6,39 @@ function apiErr(message, name = 'APIError') {
   return { name, data: { message: String(message) } }
 }
 
+// The `name` on an error frame is BEHAVIOUR, not cosmetics: the webui's
+// isAborted() filters MessageAbortedError out of its error tiles and renders a
+// muted note instead of a red one (sse.ts session.error, Transcript.svelte).
+// So the classification lives here, in one place, never at a call site.
+function abortErr(message) {
+  return apiErr(message, 'MessageAbortedError')
+}
+
+// A DIFFERENT envelope, on purpose: the webui's isSessionBusy() reads `.name`
+// and its abort/retry path reads `.error` — not `data.message`. Do not fold
+// this into apiErr(); the three 409s in router.mjs are what it exists for.
+function busyErr(message) {
+  return { error: String(message), name: 'SessionBusyError' }
+}
+
+/**
+ * pi records a failed turn ON THE MESSAGE: `stopReason:"error"` plus
+ * `errorMessage` (a user abort is `stopReason:"aborted"`), and there is no
+ * message-level `error` key. The LIVE message_end frame and the HISTORY row
+ * projection both run this, so the two surfaces cannot disagree about the name
+ * — a snapshot has to equal the delta sum.
+ * Returns null when the message did not fail.
+ */
+function turnErr(m) {
+  if (!m) return null
+  // An already-shaped error object (older transcripts) passes through with its
+  // own name intact — rewriting it would re-classify someone else's failure.
+  if (m.error && typeof m.error === 'object') return m.error
+  const message = typeof m.error === 'string' ? m.error : m.errorMessage
+  if (message == null || message === '') return null
+  return m.stopReason === 'aborted' ? abortErr(message) : apiErr(message)
+}
+
 // prompt_async file parts arrive in the opencode engine's shape:
 // {type:'file', mime, url:'data:<mime>;base64,…'}. pi wants ImageContent blocks:
 // {type:'image', data:<base64>, mimeType}. Returns null for anything else.
@@ -48,4 +81,4 @@ function liveCwd(p) {
   }
 }
 
-export { apiErr, expandHome, fileToImage, liveCwd }
+export { apiErr, abortErr, busyErr, turnErr, expandHome, fileToImage, liveCwd }
