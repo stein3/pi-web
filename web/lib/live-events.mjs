@@ -338,6 +338,12 @@ function onPiEvent(tauId, ev) {
   }
 
   if (t === 'message_end' && ev.message && LIVE_ROLES.has(ev.message.role)) {
+    if (ev.message.errorMessage) {
+      emitFor(tauId, 'session.error', {
+        sessionID: tauId,
+        error: { name: 'APIError', data: { message: String(ev.message.errorMessage) } },
+      })
+    }
     // authoritative resync: re-project the whole message so any block missed
     // while disconnected lands with the same ids the read path produces
     const cur = e.cur

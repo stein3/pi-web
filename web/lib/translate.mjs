@@ -156,7 +156,7 @@ function toOcMessage(m, mid, results) {
     tokens: anyTokens ? tokens : undefined,
     modelID: m.model ?? undefined,
     providerID: m.provider ?? undefined,
-    error: m.error ?? undefined,
+    error: m.errorMessage ?? m.error ?? undefined,
     parts,
   }
 }
