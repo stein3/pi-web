@@ -67,6 +67,7 @@ const CHECKS = [
   'thinking-check.mjs',
   { name: 'client-check.mjs', optional: true },
   'filter-check.mjs',
+  'opencode-go-check.mjs',
   { name: 'dot-check.mjs', optional: true },
   { name: 'list-fresh-check.mjs', optional: true },
   { name: 'box-check.mjs', optional: true },

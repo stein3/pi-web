@@ -115,6 +115,8 @@ Tunables (all optional):
 | `PI_WEB_SUMMARIZE_WAIT_MS` | `40000` | `/summarize` answers "started" past this, outcome continues over SSE |
 | `PI_WEB_COMPACT_RPC_MS` | `600000` | ceiling on pi's `compact` RPC |
 | `PI_WEB_TOOL_PARTIAL_CHARS` | `8192` | tail cap on a RUNNING tool's live output preview (`0` = uncapped); the completed frame is always the whole result |
+| `PI_WEB_OPENCODE_GO_TTL_MS` | `300000` | cache lifetime for the live OpenCode Go catalogue (5 min) |
+| `PI_WEB_OPENCODE_GO_MODELS_URL` | `https://opencode.ai/inference/go/openai/v1/models` | OpenCode Go catalogue endpoint (override for tests/proxies) |
 | `PI_CODING_AGENT_DIR`, `PI_CWD`, `WEBUI_DIST` | — | same meaning as the flags |
 
 ## Checks

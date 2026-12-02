@@ -12,7 +12,7 @@ import { getAvailableModels } from './tau.mjs'
 // tau's getAvailableModels() shells out to `pi --list-models`, which only knows
 // whatever pi last restored into its own store snapshot AND pays for a pi child
 // process (30 s timeout) on every refresh. pi-web builds the list natively
-// instead, in three tiers:
+// instead, in these tiers:
 //   1. `<agentDir>/models-store.json` — the very file pi restores from, parsed
 //      directly (mtime-cached, no subprocess). Entries carrying a `type` (the
 //      vision bridge) are not chat models and stay out.
@@ -26,6 +26,8 @@ import { getAvailableModels } from './tau.mjs'
 //      (max_instances: 1).
 //   3. tau's CLI listing, only when 1+2 produce nothing (a cloud-only setup,
 //      whose providers never appear in a local store).
+//   4. OpenCode Go's live gateway catalogue, which REPLACES its row when it
+//      answers (OpenCode adds/retires models far faster than pi releases).
 // Listing never loads anything: selecting an unloaded model makes the router
 // load it on that model's next request. A model the router knows but pi does
 // not (nothing wrote it into the store) will be rejected by pi's `set_model` —
@@ -33,6 +35,10 @@ import { getAvailableModels } from './tau.mjs'
 // ---------------------------------------------------------------------------
 
 const ROUTER_TTL_MS = 60_000
+const OPENCODE_GO_MODELS_URL =
+  process.env.PI_WEB_OPENCODE_GO_MODELS_URL || 'https://opencode.ai/inference/go/openai/v1/models'
+const OPENCODE_GO_TTL_MS = Number(process.env.PI_WEB_OPENCODE_GO_TTL_MS || 5 * 60_000)
+const OPENCODE_GO_FAIL_TTL_MS = 60_000
 const STATE_RANK = { loaded: 0, sleeping: 1, unloaded: 2 }
 // llama.cpp reports an embedding GGUF with output_modalities ["text"] and no
 // other tell (no --embeddings in its preset args either), so the name is the
@@ -310,6 +316,129 @@ async function cliProviders() {
   return [...byProv.values()]
 }
 
+// ---------------------------------------------------------------------------
+// OpenCode Go live catalogue.
+//
+// pi ships a model list compiled into its catalog (and refreshes a pi.dev
+// overlay every 4 h), but OpenCode Go changes models far more often. The Go
+// inference gateway exposes the authoritative list at
+// `GET https://opencode.ai/inference/go/openai/v1/models`, with the same
+// context/output limits and reasoning efforts it enforces. Fetch it directly so
+// the picker is never behind pi's own release cadence; when credentials or the
+// network are unavailable, keep whatever the store/CLI tiers found.
+// ---------------------------------------------------------------------------
+
+const opencodeGoCache = { at: 0, key: '', ok: false, models: null, signature: '' }
+let opencodeGoInflight = null
+let opencodeGoNoKeyLogged = false
+
+/** api_key from <agentDir>/auth.json for a provider, or ''. */
+function authApiKey(providerId) {
+  const cred = readJson(path.join(PI_AGENT_DIR, 'auth.json'))?.[providerId]
+  return typeof cred?.key === 'string' && cred.key ? cred.key : ''
+}
+
+// pi's thinking levels mapped to OpenCode's effort names ("none" is pi's off).
+const EFFORT_BY_LEVEL = {
+  off: 'none',
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+}
+
+/** Reasoning efforts from the live catalogue -> the picker's thinking ladder. */
+function thinkingMapFromReasoning(reasoning) {
+  const effort = reasoning?.effort
+  if (!Array.isArray(effort) || !effort.length) return undefined
+  const supported = new Set(effort.map((v) => String(v)))
+  const map = {}
+  for (const [level, value] of Object.entries(EFFORT_BY_LEVEL)) map[level] = supported.has(value) ? value : null
+  return map
+}
+
+/** One live catalogue entry -> the shape pickerModel consumes. */
+function liveModelShape(m) {
+  const reasoning = m?.capabilities?.reasoning
+  const supported = reasoning?.supported === true
+  const thinkingLevelMap = supported ? thinkingMapFromReasoning(reasoning) : undefined
+  return {
+    id: m.id,
+    name: m.name ?? m.id,
+    contextWindow: Number(m.limit?.context) || 0,
+    maxTokens: Number(m.limit?.output) || 0,
+    reasoning: supported,
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+  }
+}
+
+/**
+ * Live OpenCode Go chat models, [] on a bad response, or null when there is no
+ * credential / the endpoint is unreachable. Cached because /oc/config/providers
+ * is polled by the webui.
+ */
+async function opencodeGoModels() {
+  const key = process.env.OPENCODE_API_KEY || authApiKey('opencode-go')
+  if (!key) {
+    if (!opencodeGoNoKeyLogged) {
+      opencodeGoNoKeyLogged = true
+      console.log('[pi-web] opencode-go: no API key — picker uses store/pi.dev models')
+    }
+    return null
+  }
+  const now = Date.now()
+  const ttl = opencodeGoCache.ok ? OPENCODE_GO_TTL_MS : OPENCODE_GO_FAIL_TTL_MS
+  if (opencodeGoCache.key === key && opencodeGoCache.at && now - opencodeGoCache.at < ttl) {
+    return opencodeGoCache.models
+  }
+  if (opencodeGoInflight) return opencodeGoInflight
+  opencodeGoInflight = (async () => {
+    try {
+      const res = await fetch(OPENCODE_GO_MODELS_URL, {
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${key}`,
+          'user-agent': 'pi-web/opencode-go-sync',
+        },
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      const models = (Array.isArray(data?.data) ? data.data : [])
+        .filter((m) => m?.id && m.type === 'chat')
+        .map(liveModelShape)
+      opencodeGoCache.at = Date.now()
+      opencodeGoCache.key = key
+      opencodeGoCache.ok = models.length > 0
+      opencodeGoCache.models = models
+      const signature = models.map((m) => m.id).join(',')
+      if (signature !== opencodeGoCache.signature) {
+        opencodeGoCache.signature = signature
+        console.log(
+          `[pi-web] opencode-go: using LIVE catalogue (${models.length} chat models) — ${signature || '(none)'}`,
+        )
+      }
+      return models
+    } catch (err) {
+      opencodeGoCache.at = Date.now()
+      opencodeGoCache.key = key
+      opencodeGoCache.ok = false
+      opencodeGoCache.models = null
+      console.warn(
+        `[pi-web] opencode-go: live catalogue failed (${OPENCODE_GO_MODELS_URL}: ${String(err?.message ?? err)}) — picker uses store/pi.dev models`,
+      )
+      return null
+    }
+  })()
+  try {
+    return await opencodeGoInflight
+  } finally {
+    opencodeGoInflight = null
+  }
+}
+
 async function modelProviders() {
   const providers = storeProviders().map((p) => ({ ...p, models: { ...p.models } }))
   if (!providers.length) {
@@ -349,6 +478,24 @@ async function modelProviders() {
     const row = { id: m.provider, name: m.provider, models: {} }
     row.models[m.id] = { id: m.id, name: m.id, limit: { context: listModelsNum(m.context), output: listModelsNum(m.maxOutput) }, ...(m.thinking ? { reasoning: true } : {}) }
     providers.push(row)
+  }
+  // OpenCode Go is the one provider whose live list must REPLACE the cached
+  // rows: the store and pi's pi.dev overlay lag OpenCode's own gateway, and a
+  // retired model lingering in the picker is worse than a new one arriving late.
+  // Only a successful non-empty fetch replaces; no key, a network failure or an
+  // empty response leaves the store/CLI rows untouched.
+  const liveGo = await opencodeGoModels()
+  if (liveGo?.length) {
+    const overrides = modelsJsonOverrides(PI_AGENT_DIR)['opencode-go'] ?? {}
+    const models = {}
+    for (const m of liveGo) models[m.id] = pickerModel(m, overrides[m.id])
+    const existing = providers.find((p) => p.id === 'opencode-go')
+    if (existing) {
+      existing.models = models
+      delete existing.routerBase
+    } else {
+      providers.push({ id: 'opencode-go', name: 'opencode-go', models })
+    }
   }
   if (!Object.values(providers).some((p) => Object.keys(p.models).length)) {
     return applyPickerFilters(cliProviders())

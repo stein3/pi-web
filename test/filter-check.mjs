@@ -168,7 +168,9 @@ async function spawnBridge() {
     [BRIDGE, '--port', String(PORT), '--host', '127.0.0.1', '--dir', AGENT, '--cwd', REPO_CWD],
     {
       cwd: WEB,
-      env: { ...process.env, PATH: `${BIN}:${TESTBIN}:${process.env.PATH}` },
+      // the live Go catalogue replaces the opencode-go row when a credential
+      // exists — this check seeds none, so ignore any ambient one
+      env: { ...process.env, OPENCODE_API_KEY: '', PATH: `${BIN}:${TESTBIN}:${process.env.PATH}` },
       stdio: ['ignore', 'inherit', 'inherit'],
       detached: true,
     },
