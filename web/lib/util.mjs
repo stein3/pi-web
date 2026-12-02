@@ -1,6 +1,7 @@
 // pi-web/lib/util.mjs — small shared helpers.
 import fs from 'node:fs'
 import path from 'node:path'
+import { PI_CWD } from './config.mjs'
 
 function apiErr(message, name = 'APIError') {
   return { name, data: { message: String(message) } }
@@ -55,6 +56,21 @@ function expandHome(p) {
   if (p.startsWith('~/')) return path.join(process.env.HOME || '', p.slice(2))
   return p
 }
+
+let ceilingCache = null
+/** The workspace nothing may escape. realpath'd once, so a symlinked root still compares. */
+function workspaceCeiling() {
+  if (ceilingCache === null) {
+    try {
+      ceilingCache = fs.realpathSync(PI_CWD)
+    } catch {
+      ceilingCache = PI_CWD // a dead --cwd: callers 4xx below, which is correct
+    }
+  }
+  return ceilingCache
+}
+const withinCeiling = (p, root = workspaceCeiling()) => p === root || p.startsWith(root + path.sep)
+
 /**
  * A transcript's header cwd is a snapshot of the workspace as it was when the
  * session STARTED, and workspaces get renamed and moved (a repo dir rename is
@@ -81,4 +97,4 @@ function liveCwd(p) {
   }
 }
 
-export { apiErr, abortErr, busyErr, turnErr, expandHome, fileToImage, liveCwd }
+export { apiErr, abortErr, busyErr, turnErr, expandHome, fileToImage, liveCwd, withinCeiling, workspaceCeiling }

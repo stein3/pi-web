@@ -49,7 +49,10 @@ moved verbatim; the entry keeps boot + the `liveManager.addClient` wiring. The
   the nearest existing **ancestor**, then `PI_CWD`, and never to `/` (a transcript
   carried in from another machine must not put a pi child in the root). Never
   rewrite the header — the fallback is a runtime decision, logged once per resume.
-  `test/cwd-check.mjs` holds it (9 assertions red before the fix).
+  The opposite case is a NEW workspace the picker typed and that does not exist:
+  `POST /oc/session` must `mkdir -p` it, not 400. Since that is the bridge's only
+  cwd write, it uses the same realpath'd `PI_CWD` ceiling as `/oc/fs/*` (a symlink
+  out is a 403). `test/cwd-check.mjs` holds both.
 - **Tool metadata.** The transcript's inline diff comes from
   `state.metadata.filediff.patch`, and the webui shallow-merges parts — so every
   later frame for a tool part must re-supply it. Copy the patch **only**:

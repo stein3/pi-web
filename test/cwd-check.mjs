@@ -18,8 +18,10 @@
 //   5. a session whose header cwd is real is left exactly as it is;
 //   6. a dead path with nothing real above it never resolves to the filesystem
 //      root;
-//   7. CREATING a session in a dead cwd answers 4xx naming the directory, not a
-//      500 — the webui posts whatever the sidebar chip says.
+//   7. CREATING a session in a missing cwd CREATES that directory and answers
+//      201 — the webui posts whatever the user typed in the workspace picker.
+//      But a create must never write outside the bridge's --cwd ceiling, through
+//      a symlink out of it, or under a path component that is a file.
 //
 // Self-contained: seeds a scratch pi dir, spawns pi-web with its own --cwd, kills
 // the exact PID it started. No model, no real transcripts.
@@ -40,6 +42,10 @@ const WORKDIR = path.join(SDIR, 'workdir') // what the bridge is started with
 const MOVED = path.join(SDIR, 'moved') // still exists
 const DEAD = path.join(MOVED, 'renamed-away') // the repo dir that got renamed
 const FOREIGN = '/nope/deep/deeper' // nothing above it exists either
+const NEW = path.join(WORKDIR, 'new-project') // missing cwd the picker typed
+const OUTSIDE = path.join(MOVED, 'outside-ceiling') // missing, above the ceiling
+const LINK = path.join(WORKDIR, 'link-out') // symlink to a dir above the ceiling
+const BLOCKER = path.join(WORKDIR, 'not-a-dir') // a file, not a parent dir
 const isDir = (p) => {
   try {
     return fs.statSync(p).isDirectory()
@@ -166,10 +172,29 @@ async function main() {
   const fr = await req(`/oc/session/${C}`)
   check(fr.status === 200 && isDir(fr.body?.cwd) && fr.body.cwd !== '/' && fs.existsSync(fr.body.cwd), `a foreign path never resolves to / (got ${JSON.stringify(fr.body?.cwd)})`)
 
-  // ---- creating in a dead cwd: a 4xx that names the directory, not a 500 ----
-  const bad = await post('/oc/session', { cwd: DEAD })
-  check(bad.status >= 400 && bad.status < 500, `creating a session in a dead cwd answers 4xx (pre-fix: ${bad.status})`, JSON.stringify(bad.body)?.slice(0, 120))
-  check(/renamed-away|not found|does not exist|no such/i.test(JSON.stringify(bad.body ?? '')), 'and the answer names the directory', JSON.stringify(bad.body)?.slice(0, 120))
+  // ---- creating in a missing cwd: create the directory, don't 400 ----------
+  const made = await post('/oc/session', { cwd: NEW })
+  check(made.status === 201, `creating in a missing cwd answers 201 (pre-fix: ${made.status})`, JSON.stringify(made.body)?.slice(0, 120))
+  check(isDir(NEW), 'the workspace directory really exists on disk', NEW)
+  check(made.body?.cwd === NEW, 'the created session runs in that directory', JSON.stringify(made.body?.cwd))
+
+  const again = await post('/oc/session', { cwd: NEW })
+  check(again.status === 201, 'creating again in that directory is still 201', JSON.stringify(again.body)?.slice(0, 120))
+
+  // creation is a write: it must not escape the ceiling, even via a symlink
+  const outside = await post('/oc/session', { cwd: OUTSIDE })
+  check(outside.status === 403, `creating above the ceiling is refused (${outside.status})`, JSON.stringify(outside.body)?.slice(0, 120))
+  check(!isDir(OUTSIDE), 'and nothing was created above the ceiling', OUTSIDE)
+
+  fs.symlinkSync(MOVED, LINK)
+  const linked = await post('/oc/session', { cwd: path.join(LINK, 'via-link') })
+  check(linked.status === 403, `creating through a symlink out of the ceiling is refused (${linked.status})`, JSON.stringify(linked.body)?.slice(0, 120))
+  check(!isDir(path.join(MOVED, 'via-link')), 'and no directory appeared behind the symlink')
+
+  fs.writeFileSync(BLOCKER, 'not a directory')
+  const blocked = await post('/oc/session', { cwd: path.join(BLOCKER, 'child') })
+  check(blocked.status >= 400 && blocked.status < 500, `a file as a parent is a 4xx, not a 500 (${blocked.status})`, JSON.stringify(blocked.body)?.slice(0, 120))
+  check(!isDir(path.join(BLOCKER, 'child')), 'and no directory was created under a file')
 
   cleanup()
   console.log(failed ? `\nFAILED ${failed}` : '\nALL CHECKS PASSED')

@@ -16,7 +16,7 @@ import { completeDirectories, liveManager, navigateTree } from './tau.mjs'
 import { unhandled } from './telemetry.mjs'
 import { entryIdInChain, filesCache, invalidateFilesCache, messageEntryId, readHeaderCwd } from './transcript.mjs'
 import { toOcMessages } from './translate.mjs'
-import { apiErr, busyErr, expandHome, fileToImage, liveCwd } from './util.mjs'
+import { apiErr, busyErr, expandHome, fileToImage, liveCwd, withinCeiling, workspaceCeiling } from './util.mjs'
 
 // --- stubs for opencode-only surfaces --------------------------------------
 const EMPTY = {
@@ -72,6 +72,39 @@ const RESUME_ON_POST = new Set(['/prompt_async', '/command', '/queue/clear', '/s
 // holding just what that child appended since it resumed (see forkEntriesFor).
 // opencode surfaces that degrade cleanly to "nothing here"
 const EMPTY_VCS = { '/oc/vcs/diff': [], '/oc/vcs/diff/raw': '' }
+
+/**
+ * The workspace picker lets the user type a directory that does not exist yet:
+ * create it instead of answering 400. This is the bridge's only cwd WRITE, so
+ * hold it to the same ceiling as the read-only /oc/fs/* drawer — and realpath
+ * the deepest EXISTING prefix first, or a symlink inside the workspace could
+ * turn the create into a write outside it. Returns null, or {status, error}.
+ */
+function ensureWorkspace(cwd) {
+  const ceil = workspaceCeiling()
+  const fail = (status, error) => ({ status, error })
+  if (!withinCeiling(cwd, ceil)) return fail(403, `${cwd} is outside the workspace ceiling (${ceil})`)
+  let prefix = cwd
+  while (!fs.existsSync(prefix)) {
+    const up = path.dirname(prefix)
+    if (up === prefix) break
+    prefix = up
+  }
+  let real = prefix
+  try {
+    real = fs.realpathSync(prefix)
+  } catch (err) {
+    return fail(400, `cannot create workspace ${cwd}: ${err?.message ?? err}`)
+  }
+  if (!withinCeiling(real, ceil)) return fail(403, `${cwd} resolves outside the workspace ceiling (${ceil})`)
+  try {
+    fs.mkdirSync(cwd, { recursive: true })
+  } catch (err) {
+    return fail(400, `cannot create workspace ${cwd}: ${err?.code ?? err?.message ?? err}`)
+  }
+  return null
+}
+
 async function handleApi(req, res, url) {
   const { pathname } = url
   const q = url.searchParams
@@ -209,14 +242,20 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/oc/session' && req.method === 'POST') {
     const body = await readBody(req)
-    const cwd = expandHome(typeof body?.cwd === 'string' ? body.cwd.trim() : '') || PI_CWD
+    // relative paths are workspace-relative, matching the picker's ceiling
+    const cwd = path.resolve(PI_CWD, expandHome(typeof body?.cwd === 'string' ? body.cwd.trim() : ''))
     let st = null
     try {
       st = fs.statSync(cwd)
     } catch {
-      /* missing */
+      /* missing — the picker may be creating a brand-new workspace */
     }
-    if (!st?.isDirectory()) return sendJson(res, { error: `not a directory: ${cwd}` }, 400)
+    if (!st) {
+      const err = ensureWorkspace(cwd)
+      if (err) return sendJson(res, { error: err.error }, err.status)
+    } else if (!st.isDirectory()) {
+      return sendJson(res, { error: `not a directory: ${cwd}` }, 400)
+    }
     const s = await liveManager.create({ cwd, model: modelSpec(body?.model) })
     const ent = entryFor(s.id)
     const ref = modelRefOf(body)

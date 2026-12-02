@@ -2,8 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
-import { PI_CWD } from './config.mjs'
-import { expandHome } from './util.mjs'
+import { expandHome, withinCeiling, workspaceCeiling } from './util.mjs'
 
 // ---------------------------------------------------------------------------
 // File browser — GET /oc/fs/{list,file,find,status,diff}
@@ -58,35 +57,22 @@ class FsError extends Error {
   }
 }
 
-let fsCeilingCache = null
-/** The workspace nothing may escape. realpath'd once, so a symlinked root still compares. */
-function fsCeiling() {
-  if (!fsCeilingCache) {
-    try {
-      fsCeilingCache = fs.realpathSync(PI_CWD)
-    } catch {
-      fsCeilingCache = PI_CWD // a dead --cwd: every request 4xxes below, which is correct
-    }
-  }
-  return fsCeilingCache
-}
-const within = (x, root) => x === root || x.startsWith(root + path.sep)
 const fsHidden = (name) => FS_IGNORE.has(name) || (name.startsWith('.') && name !== '.env')
 
 /** Validate the `cwd` param: required, real directory, inside the ceiling. */
 function fsRoot(q) {
   const raw = String(q.get('cwd') ?? '').trim()
   if (!raw) throw new FsError(400, 'cwd is required — the drawer browses the session workspace, never a server-wide root')
-  const ceil = fsCeiling()
+  const ceil = workspaceCeiling()
   const abs = path.resolve(expandHome(raw))
-  if (!within(abs, ceil)) throw new FsError(403, `${abs} is outside the workspace ceiling (${ceil})`)
+  if (!withinCeiling(abs, ceil)) throw new FsError(403, `${abs} is outside the workspace ceiling (${ceil})`)
   let real = abs
   try {
     real = fs.realpathSync(abs)
   } catch {
     /* missing — the stat below reports it */
   }
-  if (!within(real, ceil)) throw new FsError(403, `${abs} resolves to ${real}, outside the workspace ceiling (${ceil})`)
+  if (!withinCeiling(real, ceil)) throw new FsError(403, `${abs} resolves to ${real}, outside the workspace ceiling (${ceil})`)
   let st = null
   try {
     st = fs.statSync(real)
@@ -100,9 +86,9 @@ function fsRoot(q) {
 /** Resolve one path under a root and prove it never leaves the ceiling. */
 function fsPath(root, p) {
   const raw = String(p ?? '').trim()
-  const ceil = fsCeiling()
+  const ceil = workspaceCeiling()
   const abs = raw ? path.resolve(root, expandHome(raw)) : root
-  if (!within(abs, ceil)) throw new FsError(403, `${abs} is outside the workspace ceiling (${ceil})`)
+  if (!withinCeiling(abs, ceil)) throw new FsError(403, `${abs} is outside the workspace ceiling (${ceil})`)
   let real = null
   try {
     real = fs.realpathSync(abs)
@@ -110,7 +96,7 @@ function fsPath(root, p) {
     real = null // does not exist yet: callers answer 404, or (for diff) ask git
   }
   // tau's rule: a symlink is only usable if where it POINTS is also allowed.
-  if (real && !within(real, ceil)) {
+  if (real && !withinCeiling(real, ceil)) {
     throw new FsError(403, `${abs} is a symlink to ${real}, outside the workspace ceiling (${ceil})`)
   }
   return { abs, real }
@@ -172,7 +158,7 @@ function fsList(q) {
         link = true
         try {
           const t = fs.realpathSync(full)
-          if (within(t, fsCeiling())) {
+          if (withinCeiling(t, workspaceCeiling())) {
             isDir = fs.statSync(t).isDirectory()
           } else {
             escapes = true // listed so the drawer can grey it out; every read of it 403s
@@ -248,7 +234,7 @@ function fsFind(q) {
         // is the one way a search could leave the ceiling.
         try {
           const t = fs.realpathSync(full)
-          if (!within(t, fsCeiling())) continue
+          if (!withinCeiling(t, workspaceCeiling())) continue
         } catch {
           continue
         }
@@ -324,8 +310,8 @@ async function fsStatus(q) {
   // inside a repo). Then the dirty set must be cut at the ceiling: those files
   // are unreadable here anyway, and naming them would leak what the containment
   // rule exists to hide. `scoped` says the list is deliberately partial.
-  const ceil = fsCeiling()
-  const dirty = all.filter((d) => within(d.abs, ceil))
+  const ceil = workspaceCeiling()
+  const dirty = all.filter((d) => withinCeiling(d.abs, ceil))
   const scoped = dirty.length !== all.length
   return { ...base, dirty, scoped, ...(scoped ? { omitted: all.length - dirty.length } : {}), truncated: false }
 }
