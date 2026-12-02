@@ -16,6 +16,6 @@
   "license": "ISC",
   "description": "opencode-shaped HTTP/SSE bridge around `pi --mode rpc` (browser backend for the shared nopencode webui)",
   "dependencies": {
-    "pi-tau-web-server": "^1.1.8"
+    "pi-tau-web-server": "^1.2.1"
   }
 }
